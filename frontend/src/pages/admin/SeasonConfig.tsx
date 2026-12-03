@@ -52,6 +52,7 @@ export default function SeasonConfig() {
   const [requireApproval, setRequireApproval] = useState(true);
   const [docs, setDocs] = useState<DocumentSettings | null>(null);
   const [message, setMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [finishedSeason, setFinishedSeason] = useState<string | null>(null);
   const [newCategory, setNewCategory] = useState('');
   const [newField, setNewField] = useState('');
   const [plannedRounds, setPlannedRounds] = useState(10);
@@ -115,6 +116,16 @@ export default function SeasonConfig() {
     onError: (err) => fail(err, 'No se pudo guardar la temporada'),
   });
 
+  const finishSeason = useMutation({
+    mutationFn: (current: Season) =>
+      api.put(`/admin/seasons/${current.id}`, { status: 'FINISHED' }),
+    onSuccess: (_response, current) => {
+      setFinishedSeason(current.name);
+      refresh();
+      void queryClient.invalidateQueries({ queryKey: ['seasons'] });
+    },
+  });
+
   const saveDocs = useMutation({
     mutationFn: () =>
       api.put<{ recalculated?: { evaluated: number; changed: number } }>(
@@ -165,6 +176,14 @@ export default function SeasonConfig() {
     onError: (err) => fail(err, 'No se pudo eliminar la categoría'),
   });
 
+  if (finishedSeason) {
+    return (
+      <div className="mx-auto max-w-2xl space-y-3">
+        <Alert tone="success">Temporada {finishedSeason} finalizada.</Alert>
+        <Link className="link" to="/historial">Ver historial de temporadas</Link>
+      </div>
+    );
+  }
   if (season.isLoading) return <Spinner />;
   if (!season.data) {
     return <Alert tone="warning">No hay una temporada activa.</Alert>;
@@ -188,6 +207,28 @@ export default function SeasonConfig() {
 
       {message && <Alert tone={message.tone}>{message.text}</Alert>}
       {isSuperAdmin && <OperationsStatus />}
+      {isSuperAdmin && (
+        <Card className="space-y-3 p-4">
+          <h2 className="font-semibold">Cierre de temporada</h2>
+          <p className="text-sm">Resuelve todos los partidos oficiales y completa sus estadísticas. Al finalizar, la temporada dejará de estar activa.</p>
+          {finishSeason.isError && (
+            <Alert tone="error">
+              {finishSeason.error instanceof ApiError
+                ? finishSeason.error.message
+                : 'No se pudo finalizar la temporada.'}
+            </Alert>
+          )}
+          <Button
+            loading={finishSeason.isPending}
+            disabled={finishSeason.isPending}
+            onClick={() => {
+              if (window.confirm(`¿Finalizar la temporada ${data.name}?`)) finishSeason.mutate(data);
+            }}
+          >
+            Finalizar temporada
+          </Button>
+        </Card>
+      )}
 
       {/* Fechas y reglas */}
       <FieldTimes season={data} disabled={!isSuperAdmin} />

@@ -1,5 +1,5 @@
 import type { Response } from 'express';
-import { query } from '../config/database.js';
+import { query, withTransaction } from '../config/database.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { audit } from '../services/audit.service.js';
 import { newPrefixedId } from '../utils/id.js';
@@ -102,49 +102,69 @@ export const createSeason = asyncHandler(async (req: AuthRequest, res: Response)
 /** PUT /api/v1/admin/seasons/:id */
 export const updateSeason = asyncHandler(async (req: AuthRequest, res: Response) => {
   const { id } = req.params;
-  const before = await query('SELECT * FROM seasons WHERE id = $1 AND league_id = $2', [id, req.user!.leagueId]);
-  if (!before.rows[0]) throw new AppError('Temporada no encontrada', 404);
+  await withTransaction(async (q) => {
+    const before = await q('SELECT * FROM seasons WHERE id = $1 AND league_id = $2 FOR UPDATE', [id, req.user!.leagueId]);
+    if (!before.rows[0]) throw new AppError('Temporada no encontrada', 404);
 
-  const { name, startDate, endDate, registrationDeadline, defaultStartTime, requireApprovalToPlay, status } =
-    req.body ?? {};
+    const { name, startDate, endDate, registrationDeadline, defaultStartTime, requireApprovalToPlay, status } =
+      req.body ?? {};
 
-  for (const date of [startDate, endDate, registrationDeadline]) {
-    if (date != null && (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)) throw new AppError('Fecha inválida', 400);
-  }
-  const effectiveStart = startDate ?? new Date(before.rows[0].start_date).toISOString().slice(0, 10);
-  const effectiveEnd = Object.prototype.hasOwnProperty.call(req.body, 'endDate') ? endDate : before.rows[0].end_date;
-  if (effectiveEnd && new Date(effectiveEnd) < new Date(effectiveStart)) throw new AppError('El límite de temporada no puede ser anterior al inicio', 400);
+    for (const date of [startDate, endDate, registrationDeadline]) {
+      if (date != null && (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)) throw new AppError('Fecha inválida', 400);
+    }
+    const effectiveStart = startDate ?? new Date(before.rows[0].start_date).toISOString().slice(0, 10);
+    const effectiveEnd = Object.prototype.hasOwnProperty.call(req.body, 'endDate') ? endDate : before.rows[0].end_date;
+    if (effectiveEnd && new Date(effectiveEnd) < new Date(effectiveStart)) throw new AppError('El límite de temporada no puede ser anterior al inicio', 400);
 
-  await query(
-    `UPDATE seasons SET
-       name = COALESCE($1, name),
-       start_date = COALESCE($9::date, start_date),
-       end_date = CASE WHEN $8::boolean THEN $2::date ELSE end_date END,
-       registration_deadline = CASE WHEN $10::boolean THEN $3::date ELSE registration_deadline END,
-       default_start_time = COALESCE($4, default_start_time),
-       require_approval_to_play = COALESCE($5, require_approval_to_play),
-       status = COALESCE($6, status)
-     WHERE id = $7`,
-    [
-      name ?? null,
-      endDate ?? null,
-      registrationDeadline ?? null,
-      defaultStartTime ?? null,
-      requireApprovalToPlay ?? null,
-      status ?? null,
-      id,
-      Object.prototype.hasOwnProperty.call(req.body ?? {}, 'endDate'),
-      startDate ?? null,
-      Object.prototype.hasOwnProperty.call(req.body ?? {}, 'registrationDeadline'),
-    ]
-  );
+    if (status === 'FINISHED') {
+      const { rows: [pending] } = await q<{ games: number; statistics: number }>(
+        `SELECT COUNT(*) FILTER (WHERE g.status IN ('SCHEDULED', 'LIVE', 'POSTPONED'))::int AS games,
+                COUNT(*) FILTER (WHERE g.status = 'FINISHED' AND g.statistics_status = 'PENDING')::int AS statistics
+         FROM games g
+         JOIN rounds r ON r.id = g.round_id
+         WHERE g.season_id = $1 AND g.game_type = 'OFFICIAL'
+           AND r.round_type = 'OFFICIAL' AND r.status <> 'CANCELLED'`,
+        [id],
+      );
+      if (pending.games || pending.statistics) {
+        throw new AppError(
+          `La temporada tiene partidos sin resolver (${pending.games}) y partidos con estadísticas pendientes (${pending.statistics}). Revisa las jornadas y los playoffs antes de finalizarla.`,
+          409,
+        );
+      }
+    }
 
-  await audit(req, {
-    action: 'UPDATE_SEASON',
-    entityType: 'season',
-    entityId: id,
-    oldValue: before.rows[0],
-    newValue: req.body,
+    await q(
+      `UPDATE seasons SET
+         name = COALESCE($1, name),
+         start_date = COALESCE($9::date, start_date),
+         end_date = CASE WHEN $8::boolean THEN $2::date ELSE end_date END,
+         registration_deadline = CASE WHEN $10::boolean THEN $3::date ELSE registration_deadline END,
+         default_start_time = COALESCE($4, default_start_time),
+         require_approval_to_play = COALESCE($5, require_approval_to_play),
+         status = COALESCE($6, status)
+       WHERE id = $7`,
+      [
+        name ?? null,
+        endDate ?? null,
+        registrationDeadline ?? null,
+        defaultStartTime ?? null,
+        requireApprovalToPlay ?? null,
+        status ?? null,
+        id,
+        Object.prototype.hasOwnProperty.call(req.body ?? {}, 'endDate'),
+        startDate ?? null,
+        Object.prototype.hasOwnProperty.call(req.body ?? {}, 'registrationDeadline'),
+      ]
+    );
+
+    await audit(req, {
+      action: 'UPDATE_SEASON',
+      entityType: 'season',
+      entityId: id,
+      oldValue: before.rows[0],
+      newValue: req.body,
+    }, status === 'FINISHED' ? q : undefined);
   });
   res.json({ success: true, message: 'Temporada actualizada' });
 });
