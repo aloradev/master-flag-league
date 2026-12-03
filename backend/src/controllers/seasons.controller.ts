@@ -102,12 +102,15 @@ export const createSeason = asyncHandler(async (req: AuthRequest, res: Response)
 /** PUT /api/v1/admin/seasons/:id */
 export const updateSeason = asyncHandler(async (req: AuthRequest, res: Response) => {
   const { id } = req.params;
-  await withTransaction(async (q) => {
-    const before = await q('SELECT * FROM seasons WHERE id = $1 AND league_id = $2 FOR UPDATE', [id, req.user!.leagueId]);
+  const { name, startDate, endDate, registrationDeadline, defaultStartTime, requireApprovalToPlay, status } =
+    req.body ?? {};
+  const finishing = status === 'FINISHED';
+  const update = async (q: typeof query) => {
+    const before = await q(
+      `SELECT * FROM seasons WHERE id = $1 AND league_id = $2 ${finishing ? 'FOR UPDATE' : ''}`,
+      [id, req.user!.leagueId],
+    );
     if (!before.rows[0]) throw new AppError('Temporada no encontrada', 404);
-
-    const { name, startDate, endDate, registrationDeadline, defaultStartTime, requireApprovalToPlay, status } =
-      req.body ?? {};
 
     for (const date of [startDate, endDate, registrationDeadline]) {
       if (date != null && (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)) throw new AppError('Fecha inválida', 400);
@@ -116,7 +119,7 @@ export const updateSeason = asyncHandler(async (req: AuthRequest, res: Response)
     const effectiveEnd = Object.prototype.hasOwnProperty.call(req.body, 'endDate') ? endDate : before.rows[0].end_date;
     if (effectiveEnd && new Date(effectiveEnd) < new Date(effectiveStart)) throw new AppError('El límite de temporada no puede ser anterior al inicio', 400);
 
-    if (status === 'FINISHED') {
+    if (finishing) {
       const { rows: [pending] } = await q<{ games: number; statistics: number }>(
         `SELECT COUNT(*) FILTER (WHERE g.status IN ('SCHEDULED', 'LIVE', 'POSTPONED'))::int AS games,
                 COUNT(*) FILTER (WHERE g.status = 'FINISHED' AND g.statistics_status = 'PENDING')::int AS statistics
@@ -164,8 +167,10 @@ export const updateSeason = asyncHandler(async (req: AuthRequest, res: Response)
       entityId: id,
       oldValue: before.rows[0],
       newValue: req.body,
-    }, status === 'FINISHED' ? q : undefined);
-  });
+    }, finishing ? q : undefined);
+  };
+
+  await (finishing ? withTransaction(update) : update(query));
   res.json({ success: true, message: 'Temporada actualizada' });
 });
 
