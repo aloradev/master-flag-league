@@ -71,14 +71,15 @@ await db.exec("UPDATE users SET active=false WHERE id='todo_ref'");
 assert.ok((await invoke()).data.items.some(i=>i.id==='todo_assigned'),'Una cuenta inactiva requiere resolver la asignación');
 
 pool.connect = async () => ({ query: (sql, params) => db.query(sql, params), release() {} });
-const finishSeason = (actor = {...user, id: null}) => new Promise(resolve => updateSeason(
-  {user:actor, params:{id:'season_2026'}, body:{status:'FINISHED'}},
+const finishSeason = (actor = {...user, id: null}, options = {}) => new Promise(resolve => updateSeason(
+  {user:actor, params:{id:'season_2026'}, body:{status:'FINISHED', ...options}},
   {json:resolve}, error=>resolve({error}),
 ));
 assert.equal((await finishSeason({...user, leagueId:'other'})).error.statusCode,404);
 const blocked = await finishSeason();
 assert.equal(blocked.error.statusCode,409);
 assert.match(blocked.error.message,/sin resolver \(6\).*estadísticas pendientes \(1\)/);
+assert.equal((await finishSeason(undefined, {finishWithoutStatistics:true})).error.statusCode,409);
 assert.equal((await db.query("SELECT status FROM seasons WHERE id='season_2026'")).rows[0].status,'ACTIVE');
 
 await db.exec(`UPDATE games SET status='FINISHED'
@@ -86,10 +87,19 @@ await db.exec(`UPDATE games SET status='FINISHED'
 const statisticsOnly = await finishSeason();
 assert.equal(statisticsOnly.error.statusCode,409);
 assert.match(statisticsOnly.error.message,/sin resolver \(0\).*estadísticas pendientes \(1\)/);
+assert.deepEqual(statisticsOnly.error.details,{games:0,statistics:1});
+assert.equal((await finishSeason(undefined, {finishWithoutStatistics:'true'})).error.statusCode,409);
+assert.equal((await finishSeason(undefined, {finishWithoutStatistics:true})).success,true);
+assert.equal((await db.query("SELECT status FROM seasons WHERE id='season_2026'")).rows[0].status,'FINISHED');
+assert.equal((await db.query("SELECT statistics_status FROM games WHERE id='todo_stats'")).rows[0].statistics_status,'PENDING');
+const closureAudit = await db.query("SELECT new_value FROM audit_logs WHERE entity_id='season_2026' AND action='UPDATE_SEASON'");
+assert.deepEqual(closureAudit.rows[0].new_value,{status:'FINISHED',finishWithoutStatistics:true});
+
+await db.exec("UPDATE seasons SET status='ACTIVE' WHERE id='season_2026'");
 await db.exec("UPDATE games SET statistics_status='COMPLETE' WHERE id='todo_stats'");
 assert.equal((await finishSeason()).success,true);
 assert.equal((await db.query("SELECT status FROM seasons WHERE id='season_2026'")).rows[0].status,'FINISHED');
-assert.equal((await db.query("SELECT COUNT(*)::int AS total FROM audit_logs WHERE entity_id='season_2026' AND action='UPDATE_SEASON'")).rows[0].total,1);
+assert.equal((await db.query("SELECT COUNT(*)::int AS total FROM audit_logs WHERE entity_id='season_2026' AND action='UPDATE_SEASON'")).rows[0].total,2);
 
 // Resolver en las tablas fuente elimina los avisos, sin guardar otra copia de pendientes.
 await db.exec(`UPDATE games SET status='FINISHED',statistics_status='COMPLETE' WHERE game_type='OFFICIAL';

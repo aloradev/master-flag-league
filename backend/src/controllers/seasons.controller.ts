@@ -102,7 +102,7 @@ export const createSeason = asyncHandler(async (req: AuthRequest, res: Response)
 /** PUT /api/v1/admin/seasons/:id */
 export const updateSeason = asyncHandler(async (req: AuthRequest, res: Response) => {
   const { id } = req.params;
-  const { name, startDate, endDate, registrationDeadline, defaultStartTime, requireApprovalToPlay, status } =
+  const { name, startDate, endDate, registrationDeadline, defaultStartTime, requireApprovalToPlay, status, finishWithoutStatistics } =
     req.body ?? {};
   const finishing = status === 'FINISHED';
   const update = async (q: typeof query) => {
@@ -129,10 +129,11 @@ export const updateSeason = asyncHandler(async (req: AuthRequest, res: Response)
            AND r.round_type = 'OFFICIAL' AND r.status <> 'CANCELLED'`,
         [id],
       );
-      if (pending.games || pending.statistics) {
+      if (pending.games || (pending.statistics && finishWithoutStatistics !== true)) {
         throw new AppError(
           `La temporada tiene partidos sin resolver (${pending.games}) y partidos con estadísticas pendientes (${pending.statistics}). Revisa las jornadas y los playoffs antes de finalizarla.`,
           409,
+          pending,
         );
       }
     }

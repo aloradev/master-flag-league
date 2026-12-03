@@ -117,9 +117,12 @@ export default function SeasonConfig() {
   });
 
   const finishSeason = useMutation({
-    mutationFn: (current: Season) =>
-      api.put(`/admin/seasons/${current.id}`, { status: 'FINISHED' }),
-    onSuccess: (_response, current) => {
+    mutationFn: ({ current, withoutStatistics = false }: { current: Season; withoutStatistics?: boolean }) =>
+      api.put(`/admin/seasons/${current.id}`, {
+        status: 'FINISHED',
+        ...(withoutStatistics ? { finishWithoutStatistics: true } : {}),
+      }),
+    onSuccess: (_response, { current }) => {
       setFinishedSeason(current.name);
       refresh();
       void queryClient.invalidateQueries({ queryKey: ['seasons'] });
@@ -190,6 +193,10 @@ export default function SeasonConfig() {
   }
 
   const data = season.data;
+  const finishError = finishSeason.error;
+  const pending = finishError instanceof ApiError && finishError.status === 409
+    ? finishError.details as { games: number; statistics: number } | undefined
+    : undefined;
 
   const toggle = (list: string[], value: string) =>
     list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
@@ -222,11 +229,26 @@ export default function SeasonConfig() {
             loading={finishSeason.isPending}
             disabled={finishSeason.isPending}
             onClick={() => {
-              if (window.confirm(`¿Finalizar la temporada ${data.name}?`)) finishSeason.mutate(data);
+              if (window.confirm(`¿Finalizar la temporada ${data.name}?`)) finishSeason.mutate({ current: data });
             }}
           >
             Finalizar temporada
           </Button>
+          {pending?.games === 0 && pending.statistics > 0 && (
+            <div className="space-y-2">
+              <p className="text-sm">Si la liga disputó esta temporada sin llevar estadísticas, puedes finalizarla conservando los marcadores y el estado actual de la captura.</p>
+              <Button
+                disabled={finishSeason.isPending}
+                onClick={() => {
+                  if (window.confirm(`¿Confirmas que la temporada ${data.name} se disputó sin estadísticas?`)) {
+                    finishSeason.mutate({ current: data, withoutStatistics: true });
+                  }
+                }}
+              >
+                Finalizar sin estadísticas
+              </Button>
+            </div>
+          )}
         </Card>
       )}
 
